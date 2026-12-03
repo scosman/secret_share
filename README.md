@@ -55,7 +55,7 @@ The whole process takes about 15 seconds:
 2. Private key is never written to a file or shown on screen, it is only kept in memory
 3. New random keys for every session
 4. No servers, no one to trust 
-5. Uses standard, strong, boring encryption: RSA-OAEP and AES-GCM 
+5. Uses standard, strong, modern encryption: AES-256-GCM, ML-KEM-1024, and P-384
 6. Uses golang's standard crypto package (audited)
 7. No dependencies except for offical Google go packages (sys & term)
 8. Open source: build yourself or use public builds with checksums
@@ -91,17 +91,19 @@ Builds are created on public [Github Actions](https://github.com/scosman/secret_
 
 SecretShare is a golang command-line tool. They encryption flow works as follows:
 
-1. The receiver generates a one-time RSA key pair
+1. The receiver generates a one-time key pair
 2. The receiver shares only the public key with the sender
-3. The sender uses the public key to encrypt a randomly generated AES key
+3. The sender uses the public key to establish a one-time AES-256 key, with both ML-KEM-1024 (post-quantum) and P-384 ECDH (classical)
 4. The sender uses the AES key to encrypt the actual secret with AES-GCM
 5. The sender shares the encrypted data with the receiver
-6. The receiver uses their private key to decrypt the AES key, then decrypts the secret
+6. The receiver uses their private key to recover the AES key, then decrypts the secret
 7. The app ends, removing the keys from memory
 
 The private key never leaves the receiver's machine and is never exposed to the communication channel.
 
-Using hybrid RSA+AES encryption allows us to share secrets of any length. RSA alone can only encrypt short payloads.
+This is HPKE (RFC 9180), using Go's standard `crypto/hpke` package with the MLKEM1024-P384 KEM, HKDF-SHA384 and AES-256-GCM. The AES key is derived from both the ML-KEM and P-384 shared secrets, so an attacker must break both: ML-KEM protects against future quantum computers, and P-384 protects if a weakness is found in ML-KEM. These match the NSA's CNSA 2.0 (ML-KEM-1024, AES-256) and CNSA 1.0 (P-384) suites.
+
+Older releases used RSA-3072 with AES-256-GCM. A current sender can still reply to a receiver on an older release, after a warning and confirmation, and older senders tell users to upgrade when they get a current key.
 
 Security note: secret_send does nothing to verify the identity of the person you're sharing with. That is similar to tools which use secret links, but not as robust as something like PGP or Keybase. The tradeoff is ease of setup and complexity.
 

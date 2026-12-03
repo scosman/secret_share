@@ -32,6 +32,10 @@ func promptText(text string) string {
 	return Green + "❯ " + text + Reset
 }
 
+func warningText(text string) string {
+	return Bold + Red + text + Reset
+}
+
 func errorText(text string) string {
 	return Red + "✖ Error: " + text + Reset
 }
@@ -49,6 +53,13 @@ func infoText(text string) string {
 func PromptUser(prompt string) string {
 	fmt.Println()
 	fmt.Print(promptText(prompt))
+
+	if term.IsTerminal(int(syscall.Stdin)) {
+		if line, ok := readLineRaw(true); ok {
+			return line
+		}
+	}
+
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Scan()
 	return scanner.Text()
@@ -60,14 +71,16 @@ func PromptSecret(prompt string) string {
 	fmt.Println()
 	fmt.Print(promptText(prompt))
 
-	// Read password (masked input)
+	if line, ok := readLineRaw(false); ok {
+		return line
+	}
+
+	// Not a terminal: fall back to the standard masked reader
 	bytes, err := term.ReadPassword(int(syscall.Stdin))
 	fmt.Println() // Add a newline after the masked input
-
 	if err != nil {
 		return ""
 	}
-
 	return string(bytes)
 }
 
@@ -124,6 +137,12 @@ func PrintHeader(message string) {
 func PrintError(message string) {
 	fmt.Println()
 	fmt.Println(errorText(message))
+}
+
+// PrintWarning displays a warning the user must read, in bold red
+func PrintWarning(message string) {
+	fmt.Println()
+	fmt.Println(warningText(message))
 }
 
 // PrintSuccess displays a success message to the user with better formatting and colors

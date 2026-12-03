@@ -4,10 +4,10 @@ import (
 	"fmt"
 )
 
-// FormatPublicKey formats a public key with XML-like tags for sharing
-func FormatPublicKey(key []byte) string {
-	// We add a version number for future upgradeability
-	return fmt.Sprintf("<secret_share_key>ssv1%s</secret_share_key>", string(key))
+// FormatPublicKey formats an encoded public key (see EncodePublicKeyV2, which
+// adds the version prefix) with XML-like tags for sharing
+func FormatPublicKey(key string) string {
+	return fmt.Sprintf("<secret_share_key>%s</secret_share_key>", key)
 }
 
 // FormatSecret formats an encrypted secret with XML-like tags for sharing
