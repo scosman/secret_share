@@ -1,53 +1,62 @@
 package core
 
 import (
-	"crypto/rsa"
+	"crypto/hpke"
 	"fmt"
 )
 
-// ReceiverSession represents a session where the user is receiving a secret
+// ReceiverSession represents a session where the user is receiving a secret.
+// Receivers always use the current (v2) format.
 type ReceiverSession struct {
-	privateKey *rsa.PrivateKey
-	publicKey  *rsa.PublicKey
+	privateKey hpke.PrivateKey
 }
 
 // SenderSession represents a session where the user is sending a secret
 type SenderSession struct {
-	receiverPublicKey *rsa.PublicKey
+	receiverPublicKey *PublicKey
 }
 
 // NewReceiverSession creates a new receiver session with a fresh key pair
 func NewReceiverSession() (*ReceiverSession, error) {
-	privateKey, publicKey, err := GenerateKeyPair()
+	privateKey, err := GenerateKeyPairV2()
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate key pair: %w", err)
 	}
 
 	return &ReceiverSession{
 		privateKey: privateKey,
-		publicKey:  publicKey,
 	}, nil
 }
 
 // NewSenderSession creates a new sender session with the receiver's public key
-func NewSenderSession(receiverPublicKey *rsa.PublicKey) *SenderSession {
+func NewSenderSession(receiverPublicKey *PublicKey) *SenderSession {
 	return &SenderSession{
 		receiverPublicKey: receiverPublicKey,
 	}
 }
 
-// GetPublicKey returns the public key for sharing (receiver session only)
-func (rs *ReceiverSession) GetPublicKey() *rsa.PublicKey {
-	return rs.publicKey
+// EncodedPublicKey returns the receiver's public key encoded for sharing
+func (rs *ReceiverSession) EncodedPublicKey() string {
+	return EncodePublicKeyV2(rs.privateKey.PublicKey())
 }
 
-// EncryptSecret encrypts a secret using the receiver's public key
+// EncryptSecret encrypts a secret to the receiver's public key, in the
+// receiver's format version so an older receiver can decrypt it.
 func (ss *SenderSession) EncryptSecret(secret []byte) ([]byte, error) {
 	if ss.receiverPublicKey == nil {
 		return nil, fmt.Errorf("receiver public key is not set")
 	}
 
-	encryptedData, err := HybridEncrypt(ss.receiverPublicKey, secret)
+	var encryptedData []byte
+	var err error
+	switch ss.receiverPublicKey.Version {
+	case VersionV1:
+		encryptedData, err = HybridEncryptV1(ss.receiverPublicKey.v1, secret)
+	case VersionV2:
+		encryptedData, err = EncryptV2(ss.receiverPublicKey.v2, secret)
+	default:
+		err = fmt.Errorf("unsupported key version %q", ss.receiverPublicKey.Version)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to encrypt secret: %w", err)
 	}
@@ -61,7 +70,7 @@ func (rs *ReceiverSession) DecryptSecret(encryptedSecret []byte) ([]byte, error)
 		return nil, fmt.Errorf("private key is not set")
 	}
 
-	decryptedData, err := HybridDecrypt(rs.privateKey, encryptedSecret)
+	decryptedData, err := DecryptV2(rs.privateKey, encryptedSecret)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decrypt secret: %w", err)
 	}

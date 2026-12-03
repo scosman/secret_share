@@ -1,11 +1,12 @@
 package main
 
 import (
-	"crypto/rsa"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/scosman/secret_share/core"
@@ -85,16 +86,8 @@ func handleReceiver() {
 	// Clear the generating message, and go back up a line
 	fmt.Print("\r                  \r\033[F")
 
-	// Get public key bytes
-	publicKeyBytes, err := core.PublicKeyToBytes(session.GetPublicKey())
-	if err != nil {
-		tui.PrintError(fmt.Sprintf("Failed to serialize public key: %v", err))
-		return
-	}
-
 	// Display public key for sharing
-	publicKeyStr := base64.StdEncoding.EncodeToString(publicKeyBytes)
-	publicKeyFormatted := core.FormatPublicKey([]byte(publicKeyStr))
+	publicKeyFormatted := core.FormatPublicKey(session.EncodedPublicKey())
 	tui.PrintInfo("Here's a new public key:")
 	tui.PrintMessage(publicKeyFormatted)
 
@@ -137,7 +130,7 @@ func handleReceiver() {
 
 func handleSender() {
 	// Get receiver's public key with retry logic
-	var receiverPublicKey *rsa.PublicKey
+	var receiverPublicKey *core.PublicKey
 	for {
 		input := tui.PromptUser("Enter the key sent from the person waiting to receive a secret. It should be a string wrapped in <secret_share_key> tags: ")
 		if tui.IsQuit(input) {
@@ -145,34 +138,27 @@ func handleSender() {
 			return
 		}
 
-		// Extract public key from tags
-		publicKeyStr := tui.ExtractPublicKey(input)
-
-		// Check version prefix.
-		if len(publicKeyStr) >= 4 {
-			if publicKeyStr[0:4] == "ssv1" {
-				// Version prefix supported, strip it
-				publicKeyStr = publicKeyStr[4:]
-			} else if publicKeyStr[0:3] == "ssv" {
-				// Present but it has an unsupported version. The user needs to upgrade.
-				tui.PrintError("You need to upgrade SecretSend. This version is too old to handle this key.")
-				os.Exit(0)
-			}
+		// Extract public key from tags and parse it
+		var err error
+		receiverPublicKey, err = core.ParsePublicKey(tui.ExtractPublicKey(input))
+		if errors.Is(err, core.ErrNewerVersion) {
+			// The key has a newer, unsupported version. The user needs to upgrade.
+			tui.PrintError("You need to upgrade SecretShare. This version is too old to handle this key.")
+			os.Exit(0)
 		}
-		// Decode base64 public key
-		publicKeyBytes, err := base64.StdEncoding.DecodeString(publicKeyStr)
-		// Parse public key
-		if err == nil {
-			receiverPublicKey, err = core.BytesToPublicKey(publicKeyBytes)
-		}
-
-		if err != nil || publicKeyStr == "" {
+		if err != nil {
 			tui.PrintError("Could not extract public key from input.")
 			tui.PrintMessage("Ensure you are pasting the exact secret key from the sender. It should be a string wrapped in tags like '<secret_share_key>'.")
 			continue
 		}
 
 		break
+	}
+
+	// An older receiver sent a legacy RSA key. Confirm before using it.
+	// TODO: if a non-interactive mode is added, require an --allow-v1 flag here.
+	if receiverPublicKey.IsLegacy() && !confirmLegacyKey() {
+		return
 	}
 
 	// Create sender session
@@ -207,4 +193,22 @@ func handleSender() {
 	} else {
 		tui.PrintInfo("Send this secret back to the person who shared their key with you.")
 	}
+}
+
+// confirmLegacyKey asks the sender whether to continue with an older
+// receiver's RSA-3072 (v1) key. Defaults to no.
+func confirmLegacyKey() bool {
+	tui.PrintWarning("The receiver is using an older version of SecretShare, which uses RSA-3072. " +
+		"While there isn't a known attack on this encryption, you should suggest they upgrade SecretShare.\n\n" +
+		"Continue with RSA-3072 for this session? y/n (n)")
+	input := tui.PromptUserSingleChar("")
+	if tui.IsQuit(input) {
+		tui.PrintMessage("Quiting SecretShare")
+		return false
+	}
+	if strings.ToLower(strings.TrimSpace(input)) == "y" {
+		return true
+	}
+	tui.PrintMessage("Ask the receiver to upgrade SecretShare and send you a new key.")
+	return false
 }

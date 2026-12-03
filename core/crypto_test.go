@@ -1,280 +1,179 @@
 package core
 
 import (
-	"crypto/rsa"
+	"bytes"
+	"encoding/base64"
+	"errors"
+	"strings"
 	"testing"
 )
 
-func TestGenerateKeyPair(t *testing.T) {
-	privateKey, publicKey, err := GenerateKeyPair()
+func TestEncryptDecryptV2(t *testing.T) {
+	privateKey, err := GenerateKeyPairV2()
 	if err != nil {
 		t.Fatalf("Failed to generate key pair: %v", err)
 	}
 
-	if privateKey == nil {
-		t.Error("Private key should not be nil")
-	}
+	for _, secret := range [][]byte{
+		[]byte("This is a test secret message"),
+		{},
+		bytes.Repeat([]byte("x"), 10000),
+	} {
+		encrypted, err := EncryptV2(privateKey.PublicKey(), secret)
+		if err != nil {
+			t.Fatalf("Failed to encrypt: %v", err)
+		}
+		if !bytes.HasPrefix(encrypted, []byte("ssv2")) {
+			t.Errorf("Encrypted data should start with 'ssv2', got %q", encrypted[:4])
+		}
 
-	if publicKey == nil {
-		t.Error("Public key should not be nil")
-	}
-
-	if privateKey.PublicKey.N.Cmp(publicKey.N) != 0 {
-		t.Error("Generated private and public keys do not match")
-	}
-
-	if privateKey.PublicKey.E != publicKey.E {
-		t.Error("Generated private and public keys do not match")
-	}
-}
-
-func TestGenerateSymmetricKey(t *testing.T) {
-	key, err := GenerateSymmetricKey()
-	if err != nil {
-		t.Fatalf("Failed to generate symmetric key: %v", err)
-	}
-
-	if len(key) != 32 {
-		t.Errorf("Expected key length of 32 bytes, got %d", len(key))
+		decrypted, err := DecryptV2(privateKey, encrypted)
+		if err != nil {
+			t.Fatalf("Failed to decrypt: %v", err)
+		}
+		if !bytes.Equal(decrypted, secret) {
+			t.Errorf("Decrypted data does not match original")
+		}
 	}
 }
 
-func TestGenerateNonce(t *testing.T) {
-	nonce, err := GenerateNonce()
-	if err != nil {
-		t.Fatalf("Failed to generate nonce: %v", err)
-	}
-
-	if len(nonce) != 12 {
-		t.Errorf("Expected nonce length of 12 bytes, got %d", len(nonce))
+func TestEncryptV2IsRandomized(t *testing.T) {
+	privateKey, _ := GenerateKeyPairV2()
+	a, _ := EncryptV2(privateKey.PublicKey(), []byte("same"))
+	b, _ := EncryptV2(privateKey.PublicKey(), []byte("same"))
+	if bytes.Equal(a, b) {
+		t.Error("Encrypting the same secret twice should give different ciphertexts")
 	}
 }
 
-func TestHybridEncryptDecrypt(t *testing.T) {
-	// Generate key pair
-	privateKey, publicKey, err := GenerateKeyPair()
-	if err != nil {
-		t.Fatalf("Failed to generate key pair: %v", err)
-	}
+func TestDecryptV2WrongKey(t *testing.T) {
+	privateKey, _ := GenerateKeyPairV2()
+	otherKey, _ := GenerateKeyPairV2()
+	encrypted, _ := EncryptV2(privateKey.PublicKey(), []byte("secret"))
 
-	// Test data
-	testData := []byte("This is a secret message for testing hybrid encryption")
-
-	// Encrypt
-	encryptedData, err := HybridEncrypt(publicKey, testData)
-	if err != nil {
-		t.Fatalf("Failed to encrypt data: %v", err)
-	}
-
-	if len(encryptedData) == 0 {
-		t.Error("Encrypted data should not be empty")
-	}
-
-	// Check that the encrypted data starts with "ssv1"
-	if len(encryptedData) < 4 || string(encryptedData[0:4]) != "ssv1" {
-		t.Error("Encrypted data should start with 'ssv1' format version")
-	}
-
-	// Decrypt
-	decryptedData, err := HybridDecrypt(privateKey, encryptedData)
-	if err != nil {
-		t.Fatalf("Failed to decrypt data: %v", err)
-	}
-
-	// Compare
-	if string(testData) != string(decryptedData) {
-		t.Errorf("Decrypted data does not match original. Expected: %s, Got: %s",
-			string(testData), string(decryptedData))
+	if _, err := DecryptV2(otherKey, encrypted); err == nil {
+		t.Error("Decrypting with the wrong key should fail")
 	}
 }
 
-func TestPublicKeyToBytesAndBack(t *testing.T) {
-	// Generate key pair
-	_, publicKey, err := GenerateKeyPair()
-	if err != nil {
-		t.Fatalf("Failed to generate key pair: %v", err)
-	}
+func TestDecryptV2Tampered(t *testing.T) {
+	privateKey, _ := GenerateKeyPairV2()
+	encrypted, _ := EncryptV2(privateKey.PublicKey(), []byte("secret"))
 
-	// Convert to bytes
-	publicKeyBytes, err := PublicKeyToBytes(publicKey)
-	if err != nil {
-		t.Fatalf("Failed to convert public key to bytes: %v", err)
-	}
-
-	if len(publicKeyBytes) == 0 {
-		t.Error("Public key bytes should not be empty")
-	}
-
-	// Convert back to public key
-	reconstructedPublicKey, err := BytesToPublicKey(publicKeyBytes)
-	if err != nil {
-		t.Fatalf("Failed to convert bytes to public key: %v", err)
-	}
-
-	if reconstructedPublicKey == nil {
-		t.Error("Reconstructed public key should not be nil")
-	}
-
-	// Compare
-	if publicKey.N.Cmp(reconstructedPublicKey.N) != 0 {
-		t.Error("Original and reconstructed public keys do not match")
-	}
-
-	if publicKey.E != reconstructedPublicKey.E {
-		t.Error("Original and reconstructed public keys do not match")
+	// Flip a bit in the KEM ciphertext, and separately in the AES-GCM ciphertext
+	for _, pos := range []int{10, len(encrypted) - 1} {
+		tampered := bytes.Clone(encrypted)
+		tampered[pos] ^= 0x01
+		if _, err := DecryptV2(privateKey, tampered); err == nil {
+			t.Errorf("Decrypting data tampered at byte %d should fail", pos)
+		}
 	}
 }
 
-func TestReceiverSenderSession(t *testing.T) {
-	// Create receiver session
-	receiverSession, err := NewReceiverSession()
-	if err != nil {
-		t.Fatalf("Failed to create receiver session: %v", err)
+func TestDecryptV2Versions(t *testing.T) {
+	privateKey, _ := GenerateKeyPairV2()
+
+	tests := []struct {
+		name string
+		data []byte
+		want error
+	}{
+		{"newer version", []byte("ssv3some newer format"), ErrNewerVersion},
+		{"v1 secret", []byte("ssv1\x00\x00\x01\x80data"), ErrInvalidFormat},
+		{"no prefix", []byte("not a secret share secret"), ErrInvalidFormat},
+		{"too short", []byte("ss"), ErrInvalidFormat},
+		{"empty", []byte{}, ErrInvalidFormat},
+	}
+	for _, tt := range tests {
+		if _, err := DecryptV2(privateKey, tt.data); !errors.Is(err, tt.want) {
+			t.Errorf("%s: expected %v, got %v", tt.name, tt.want, err)
+		}
 	}
 
-	if receiverSession.privateKey == nil {
-		t.Error("Receiver session private key should not be nil")
-	}
-
-	if receiverSession.publicKey == nil {
-		t.Error("Receiver session public key should not be nil")
-	}
-
-	// Get public key
-	publicKey := receiverSession.GetPublicKey()
-	if publicKey == nil {
-		t.Error("Public key should not be nil")
-	}
-
-	// Create sender session
-	senderSession := NewSenderSession(publicKey)
-	if senderSession == nil {
-		t.Error("Sender session should not be nil")
-	}
-
-	if senderSession.receiverPublicKey == nil {
-		t.Error("Sender session receiver public key should not be nil")
-	}
-
-	// Test secret encryption
-	secret := []byte("Test secret message")
-	encryptedSecret, err := senderSession.EncryptSecret(secret)
-	if err != nil {
-		t.Fatalf("Failed to encrypt secret: %v", err)
-	}
-
-	if len(encryptedSecret) == 0 {
-		t.Error("Encrypted secret should not be empty")
-	}
-
-	// Test secret decryption
-	decryptedSecret, err := receiverSession.DecryptSecret(encryptedSecret)
-	if err != nil {
-		t.Fatalf("Failed to decrypt secret: %v", err)
-	}
-
-	if string(secret) != string(decryptedSecret) {
-		t.Errorf("Decrypted secret does not match original. Expected: %s, Got: %s",
-			string(secret), string(decryptedSecret))
+	// Valid prefix but bad body is a decryption failure
+	if _, err := DecryptV2(privateKey, []byte("ssv2garbage")); err == nil {
+		t.Error("ssv2 prefix with garbage body should fail")
 	}
 }
 
-func TestSenderSessionWithNilPublicKey(t *testing.T) {
-	// Create sender session with nil public key
-	senderSession := NewSenderSession(nil)
+func TestParsePublicKeyV2(t *testing.T) {
+	privateKey, _ := GenerateKeyPairV2()
+	encoded := EncodePublicKeyV2(privateKey.PublicKey())
+	if !strings.HasPrefix(encoded, "ssv2") {
+		t.Fatalf("Encoded key should start with 'ssv2', got %q", encoded[:4])
+	}
 
-	// Try to encrypt secret
-	_, err := senderSession.EncryptSecret([]byte("test"))
-	if err == nil {
-		t.Error("Expected error when encrypting with nil public key")
+	// Surrounding whitespace is tolerated
+	parsed, err := ParsePublicKey("  " + encoded + "\n")
+	if err != nil {
+		t.Fatalf("Failed to parse key: %v", err)
+	}
+	if parsed.Version != VersionV2 || parsed.IsLegacy() {
+		t.Errorf("Expected a v2 key, got version %q", parsed.Version)
+	}
+	if !bytes.Equal(parsed.v2.Bytes(), privateKey.PublicKey().Bytes()) {
+		t.Error("Parsed key does not match original")
 	}
 }
 
-func TestReceiverSessionWithNilPrivateKey(t *testing.T) {
-	// Create receiver session with nil private key
-	receiverSession := &ReceiverSession{
-		privateKey: nil,
-		publicKey:  &rsa.PublicKey{},
+func TestParsePublicKeyV1(t *testing.T) {
+	_, rsaKey, err := GenerateKeyPairV1()
+	if err != nil {
+		t.Fatalf("Failed to generate RSA key: %v", err)
 	}
+	keyBytes, _ := PublicKeyToBytesV1(rsaKey)
 
-	// Try to decrypt secret
-	_, err := receiverSession.DecryptSecret([]byte("test"))
-	if err == nil {
-		t.Error("Expected error when decrypting with nil private key")
+	// Exactly what released v1 clients produce
+	parsed, err := ParsePublicKey("ssv1" + base64.StdEncoding.EncodeToString(keyBytes))
+	if err != nil {
+		t.Fatalf("Failed to parse v1 key: %v", err)
+	}
+	if parsed.Version != VersionV1 || !parsed.IsLegacy() {
+		t.Errorf("Expected a legacy v1 key, got version %q", parsed.Version)
+	}
+	if !parsed.v1.Equal(rsaKey) {
+		t.Error("Parsed v1 key does not match original")
 	}
 }
 
-func TestHybridDecryptValidFormat(t *testing.T) {
-	// Generate key pair
-	privateKey, publicKey, err := GenerateKeyPair()
-	if err != nil {
-		t.Fatalf("Failed to generate key pair: %v", err)
+func TestParsePublicKeyErrors(t *testing.T) {
+	privateKey, _ := GenerateKeyPairV2()
+	v2Body := base64.StdEncoding.EncodeToString(privateKey.PublicKey().Bytes())
+
+	tests := []struct {
+		name  string
+		input string
+		want  error
+	}{
+		{"newer version", "ssv3" + v2Body, ErrNewerVersion},
+		{"no prefix", v2Body, ErrInvalidFormat},
+		{"empty", "", ErrInvalidFormat},
+		{"prefix only", "ssv2", ErrInvalidFormat},
+		{"bad base64", "ssv2!!!not base64!!!", ErrInvalidFormat},
+		{"truncated key", "ssv2" + v2Body[:len(v2Body)/2], ErrInvalidFormat},
+		{"v2 body labeled v1", "ssv1" + v2Body, ErrInvalidFormat},
 	}
-
-	// Test data
-	testData := []byte("This is a secret message for testing hybrid encryption")
-
-	// Encrypt data (which will add "ssv1" prefix)
-	encryptedData, err := HybridEncrypt(publicKey, testData)
-	if err != nil {
-		t.Fatalf("Failed to encrypt data: %v", err)
-	}
-
-	// Decrypt data
-	decryptedData, err := HybridDecrypt(privateKey, encryptedData)
-	if err != nil {
-		t.Fatalf("Failed to decrypt data with valid format: %v", err)
-	}
-
-	// Compare
-	if string(testData) != string(decryptedData) {
-		t.Errorf("Decrypted data does not match original. Expected: %s, Got: %s",
-			string(testData), string(decryptedData))
+	for _, tt := range tests {
+		if _, err := ParsePublicKey(tt.input); !errors.Is(err, tt.want) {
+			t.Errorf("%s: expected %v, got %v", tt.name, tt.want, err)
+		}
 	}
 }
 
-func TestHybridDecryptNewerVersion(t *testing.T) {
-	// Generate key pair
-	privateKey, _, err := GenerateKeyPair()
-	if err != nil {
-		t.Fatalf("Failed to generate key pair: %v", err)
+// Keys and secrets are pasted into a terminal prompt, which reads at most
+// 4096 characters per line (golang.org/x/term). Guard against format growth.
+func TestPasteSizes(t *testing.T) {
+	privateKey, _ := GenerateKeyPairV2()
+	key := FormatPublicKey(EncodePublicKeyV2(privateKey.PublicKey()))
+
+	encrypted, _ := EncryptV2(privateKey.PublicKey(), bytes.Repeat([]byte("x"), 1000))
+	secret := FormatSecret([]byte(base64.StdEncoding.EncodeToString(encrypted)))
+
+	const maxPaste = 4096
+	if len(key) >= maxPaste {
+		t.Errorf("Formatted key is %d chars, must be under %d", len(key), maxPaste)
 	}
-
-	// Create test data with "ssv" prefix but not "ssv1"
-	testData := []byte("ssv2some data that would normally be encrypted")
-
-	// Try to decrypt
-	_, err = HybridDecrypt(privateKey, testData)
-	if err == nil {
-		t.Error("Expected error when decrypting data with newer version")
-	}
-
-	// Check error message
-	expectedMsg := "this secret was sent using a newer version of SecretShare - please upgrade"
-	if err.Error() != expectedMsg {
-		t.Errorf("Expected error message '%s', got '%s'", expectedMsg, err.Error())
-	}
-}
-
-func TestHybridDecryptInvalidFormat(t *testing.T) {
-	// Generate key pair
-	privateKey, _, err := GenerateKeyPair()
-	if err != nil {
-		t.Fatalf("Failed to generate key pair: %v", err)
-	}
-
-	// Create test data with invalid format
-	testData := []byte("invalid format data")
-
-	// Try to decrypt
-	_, err = HybridDecrypt(privateKey, testData)
-	if err == nil {
-		t.Error("Expected error when decrypting data with invalid format")
-	}
-
-	// Check error message
-	expectedMsg := "invalid encrypted data format"
-	if err.Error() != expectedMsg {
-		t.Errorf("Expected error message '%s', got '%s'", expectedMsg, err.Error())
+	if len(secret) >= maxPaste {
+		t.Errorf("Formatted secret (1000 byte plaintext) is %d chars, must be under %d", len(secret), maxPaste)
 	}
 }

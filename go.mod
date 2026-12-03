@@ -1,8 +1,8 @@
 module github.com/scosman/secret_share
 
-go 1.23.0
+go 1.26.0
 
-toolchain go1.23.5
+toolchain go1.26.11
 
 require golang.org/x/term v0.34.0
 
