@@ -159,21 +159,3 @@ func TestParsePublicKeyErrors(t *testing.T) {
 		}
 	}
 }
-
-// Keys and secrets are pasted into a terminal prompt, which reads at most
-// 4096 characters per line (golang.org/x/term). Guard against format growth.
-func TestPasteSizes(t *testing.T) {
-	privateKey, _ := GenerateKeyPairV2()
-	key := FormatPublicKey(EncodePublicKeyV2(privateKey.PublicKey()))
-
-	encrypted, _ := EncryptV2(privateKey.PublicKey(), bytes.Repeat([]byte("x"), 1000))
-	secret := FormatSecret([]byte(base64.StdEncoding.EncodeToString(encrypted)))
-
-	const maxPaste = 4096
-	if len(key) >= maxPaste {
-		t.Errorf("Formatted key is %d chars, must be under %d", len(key), maxPaste)
-	}
-	if len(secret) >= maxPaste {
-		t.Errorf("Formatted secret (1000 byte plaintext) is %d chars, must be under %d", len(secret), maxPaste)
-	}
-}

@@ -3,7 +3,6 @@ package tui
 import (
 	"bufio"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 	"syscall"
@@ -53,49 +52,17 @@ func infoText(text string) string {
 // Adds proper spacing and styling
 func PromptUser(prompt string) string {
 	fmt.Println()
+	fmt.Print(promptText(prompt))
 
-	// On a terminal, read in raw mode with our own line editor. The terminal's
-	// line mode caps a line at 1024 chars on macOS, and keys/secrets are longer.
 	if term.IsTerminal(int(syscall.Stdin)) {
-		if line, ok := readLineRaw(promptText(prompt)); ok {
+		if line, ok := readLineRaw(true); ok {
 			return line
 		}
 	}
 
-	fmt.Print(promptText(prompt))
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Scan()
 	return scanner.Text()
-}
-
-// readLineRaw reads a line (up to 4096 chars) with the terminal in raw mode.
-// Returns ok=false if raw mode is unavailable. Exits on Ctrl+C or Ctrl+D.
-func readLineRaw(prompt string) (line string, ok bool) {
-	oldState, err := term.MakeRaw(int(syscall.Stdin))
-	if err != nil {
-		return "", false
-	}
-	defer term.Restore(int(syscall.Stdin), oldState)
-
-	terminal := term.NewTerminal(struct {
-		io.Reader
-		io.Writer
-	}{os.Stdin, os.Stdout}, prompt)
-	if width, height, err := term.GetSize(int(os.Stdout.Fd())); err == nil && width > 0 {
-		terminal.SetSize(width, height)
-	}
-
-	line, err = terminal.ReadLine()
-	if err == io.EOF {
-		// Ctrl+C or Ctrl+D: restore terminal state before exiting
-		term.Restore(int(syscall.Stdin), oldState)
-		fmt.Println()
-		os.Exit(0)
-	}
-	if err != nil && err != term.ErrPasteIndicator {
-		return "", true
-	}
-	return line, true
 }
 
 // PromptSecret displays a prompt and waits for user input, masking the characters
@@ -104,14 +71,16 @@ func PromptSecret(prompt string) string {
 	fmt.Println()
 	fmt.Print(promptText(prompt))
 
-	// Read password (masked input)
+	if line, ok := readLineRaw(false); ok {
+		return line
+	}
+
+	// Not a terminal: fall back to the standard masked reader
 	bytes, err := term.ReadPassword(int(syscall.Stdin))
 	fmt.Println() // Add a newline after the masked input
-
 	if err != nil {
 		return ""
 	}
-
 	return string(bytes)
 }
 
