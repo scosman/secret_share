@@ -55,7 +55,7 @@ The whole process takes about 15 seconds:
 2. Private key is never written to a file or shown on screen, it is only kept in memory
 3. New random keys for every session
 4. No servers, no one to trust 
-5. Uses standard, strong encryption, including post-quantum: HPKE (RFC 9180) with ML-KEM-1024 + P-384 and AES-256-GCM
+5. Uses standard, strong modern encryption: AES-256-GCM, ML-KEM-1024, and P-384
 6. Uses golang's standard crypto package (audited)
 7. No dependencies except for offical Google go packages (sys & term)
 8. Open source: build yourself or use public builds with checksums
